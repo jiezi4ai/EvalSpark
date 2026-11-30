@@ -1,0 +1,20 @@
+# Environment & secrets
+.env
+.env.local
+
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# Local evaluation run artifacts & refreshed datasets
+runs/
+logs/
+datasets/refreshed/
+
+# Inspect AI trajectory logs (also nested under runs/, belt-and-braces)
+*.eval

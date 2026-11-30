@@ -1,0 +1,76 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "local-llm-regression-pack"
+version = "0.1.0"
+description = "30-minute anti-contamination local LLM regression benchmark suite built on Inspect AI"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "jiezi4ai", email = "jiezi2004@gmail.com" },
+]
+maintainers = [
+    { name = "jiezi4ai", email = "jiezi2004@gmail.com" },
+]
+keywords = [
+    "llm",
+    "evaluation",
+    "benchmark",
+    "regression",
+    "local-llm",
+    "anti-contamination",
+    "inspect-ai",
+    "reasoning-gym",
+    "offline",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "inspect-ai>=0.3.80",
+    "reasoning-gym>=0.1.20",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "pyyaml>=6.0.2",
+    "typer>=0.15.0",
+    "rich>=13.9.0",
+    "httpx>=0.28.0",
+    "openai>=3.60.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/jiezi4ai/EvalSpark"
+Repository = "https://github.com/jiezi4ai/EvalSpark"
+Documentation = "https://github.com/jiezi4ai/EvalSpark#readme"
+Issues = "https://github.com/jiezi4ai/EvalSpark/issues"
+Changelog = "https://github.com/jiezi4ai/EvalSpark/blob/main/CHANGELOG.md"
+
+[project.scripts]
+eval-pack = "eval_pack.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eval_pack"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

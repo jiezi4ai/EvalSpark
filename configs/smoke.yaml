@@ -1,0 +1,34 @@
+profile: smoke
+description: Fast 5-minute connectivity and sanity regression suite
+max_connections: 2
+temperature: 0.0
+max_tokens: 2048
+timeout_seconds: 120
+regression_threshold: -0.05
+
+suites:
+  coding:
+    enabled: true
+    limit: 3
+    dataset_path: datasets/coding_core.jsonl
+    sandbox_timeout_seconds: 15
+  reasoning:
+    enabled: true
+    per_task_limit: 1
+    tasks:
+      - knights_knaves
+      - propositional_logic
+      - shortest_path
+      - caesar_cipher
+  agent:
+    enabled: true
+    limit: 4
+    dataset_path: datasets/agent_scenarios.jsonl
+    max_turns: 8
+  writing:
+    enabled: true
+    zh_limit: 1
+    en_limit: 1
+    zh_dataset_path: datasets/writing_zh_core.jsonl
+    en_dataset_path: datasets/writing_en_core.jsonl
+    slop_lexicon_path: datasets/slop_lexicon.json
