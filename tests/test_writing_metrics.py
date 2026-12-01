@@ -1,6 +1,10 @@
 """Tests for bilingual writing deterministic metrics and decoupled Judge JSON parsing."""
 
+import pytest
+
+from eval_pack.tasks import writing as writing_module
 from eval_pack.tasks.writing import (
+    call_writing_judge,
     compute_diversity_score,
     compute_slop_metrics,
     evaluate_writing_constraints,
@@ -8,6 +12,115 @@ from eval_pack.tasks.writing import (
     load_writing_samples,
     parse_judge_json,
 )
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return self.payload
+
+
+class _FakeClient:
+    def __init__(self, payloads: list[dict]) -> None:
+        self.payloads = payloads
+        self.requests: list[dict] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def post(self, url: str, headers: dict, json: dict) -> _FakeResponse:
+        self.requests.append(json)
+        return _FakeResponse(self.payloads.pop(0))
+
+
+def _judge_payload(content: str, finish_reason: str = "stop") -> dict:
+    return {
+        "choices": [
+            {
+                "finish_reason": finish_reason,
+                "message": {"role": "assistant", "content": content},
+            }
+        ]
+    }
+
+
+async def test_writing_judge_retries_empty_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient(
+        [
+            _judge_payload("", finish_reason="length"),
+            _judge_payload(
+                '{"scores": [8, 9], "overall": 8.5, "rationale": "Good."}'
+            ),
+        ]
+    )
+
+    monkeypatch.setattr(
+        writing_module.httpx, "AsyncClient", lambda **kwargs: client
+    )
+
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(writing_module.asyncio, "sleep", _no_sleep)
+
+    result = await call_writing_judge(
+        prompt="Write a paragraph.",
+        response_text="A clean paragraph.",
+        rubric=["Clarity", "Accuracy"],
+        judge_base_url="https://judge.example/v1",
+        judge_model="judge-model",
+        judge_api_key="dummy",
+        max_attempts=3,
+    )
+
+    assert result is not None
+    assert result[0] == 0.85
+    assert len(client.requests) == 2
+    assert client.requests[1]["max_tokens"] > client.requests[0]["max_tokens"]
+
+
+async def test_writing_judge_gives_up_after_max_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient(
+        [
+            _judge_payload("", finish_reason="length"),
+            _judge_payload("", finish_reason="length"),
+            _judge_payload("", finish_reason="length"),
+        ]
+    )
+
+    monkeypatch.setattr(
+        writing_module.httpx, "AsyncClient", lambda **kwargs: client
+    )
+
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(writing_module.asyncio, "sleep", _no_sleep)
+
+    result = await call_writing_judge(
+        prompt="Write a paragraph.",
+        response_text="A clean paragraph.",
+        rubric=["Clarity"],
+        judge_base_url="https://judge.example/v1",
+        judge_model="judge-model",
+        judge_api_key="dummy",
+        max_attempts=3,
+    )
+
+    assert result is None
+    assert len(client.requests) == 3
 
 
 def test_load_bilingual_writing_samples() -> None:

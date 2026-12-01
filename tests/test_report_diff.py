@@ -1,7 +1,11 @@
 """Tests for single-run reporting and cross-run Diff regression detection."""
 
+import json
+from pathlib import Path
+
 from eval_pack.report import (
     compare_runs,
+    load_run_summary,
     render_diff_markdown,
     render_single_run_markdown,
 )
@@ -98,3 +102,136 @@ def test_render_single_run_markdown() -> None:
     md = render_single_run_markdown(summary)
     assert "local-model" in md
     assert "100.00%" in md
+
+
+def _with_efficiency(summary: dict, budget: str) -> dict:
+    efficiency = {
+        "sample_count": 4,
+        "correct_count": 3,
+        "total_output_tokens": 4000,
+        "total_thinking_tokens": 3000,
+        "total_final_tokens": 1000,
+        "avg_thinking_tokens": 750.0,
+        "thinking_ratio": 0.75,
+        "thinking_share_of_output": 0.75,
+        "truncated_count": 0,
+        "truncated_wasted_tokens": 0,
+        "wasted_token_ratio": 0.0,
+        "tokens_per_correct": 1333.3333,
+        "thinking_tokens_per_correct": 1000.0,
+        "final_tokens_per_correct": 333.3333,
+        "correct_per_1k_tokens": 0.75,
+        "token_count_source": {"exact": 4, "estimated": 0, "provider": 0},
+        "token_split_scope": {
+            "single_turn": 4,
+            "all_turns": 0,
+            "last_turn": 0,
+            "last_turn_estimated": 0,
+        },
+    }
+    summary["budget_profile"] = budget
+    summary["token_efficiency"] = efficiency
+    for suite in summary["suites"].values():
+        suite["token_efficiency"] = dict(efficiency)
+        suite["truncated_count"] = 0
+        suite["truncated_rate"] = 0.0
+    return summary
+
+
+def test_render_single_run_includes_token_efficiency() -> None:
+    summary = _with_efficiency(
+        _make_summary(
+            "20261201_v2",
+            "local-model",
+            coding_scores=[("coding_01", 1.0, True)],
+            reasoning_scores=[("rg_01", 1.0, True)],
+        ),
+        budget="inkling2_eval_v2",
+    )
+
+    md = render_single_run_markdown(summary)
+
+    assert "Token & Thinking Efficiency" in md
+    assert "inkling2_eval_v2" in md
+    assert "1333.3" in md
+    assert "75.00%" in md
+    assert "exact:4" in md
+
+
+def test_compare_runs_matched_budget_reports_efficiency_delta() -> None:
+    baseline = _with_efficiency(
+        _make_summary(
+            "20261201_b16",
+            "local-model",
+            coding_scores=[("coding_01", 1.0, True)],
+            reasoning_scores=[("rg_01", 1.0, False)],
+        ),
+        budget="inkling2_budget_b16",
+    )
+    candidate = _with_efficiency(
+        _make_summary(
+            "20261201_b32",
+            "local-model",
+            coding_scores=[("coding_01", 1.0, True)],
+            reasoning_scores=[("rg_01", 1.0, True)],
+        ),
+        budget="inkling2_budget_b16",
+    )
+    candidate["token_efficiency"]["tokens_per_correct"] = 1000.0
+    candidate["token_efficiency"]["thinking_ratio"] = 0.5
+    for suite in candidate["suites"].values():
+        suite["token_efficiency"]["tokens_per_correct"] = 1000.0
+        suite["token_efficiency"]["thinking_ratio"] = 0.5
+
+    diff = compare_runs(baseline, candidate)
+
+    assert diff["token_efficiency_diff"]["status"] == "matched"
+    assert diff["token_efficiency_diff"]["overall"]["tokens_per_correct_delta_pct"] == -25.0
+    assert diff["token_efficiency_diff"]["overall"]["thinking_ratio_delta_pp"] == -25.0
+
+    md = render_diff_markdown(diff)
+    assert "Token & Thinking Efficiency Comparison" in md
+    assert "budget_mismatch" not in md
+
+
+def test_load_run_summary_prefers_resummarized_output(tmp_path: Path) -> None:
+    (tmp_path / "summary.json").write_text(
+        json.dumps({"run_id": "original", "overall_score": 0.1}), encoding="utf-8"
+    )
+    (tmp_path / "summary.resummarized.json").write_text(
+        json.dumps({"run_id": "resummarized", "overall_score": 0.9}), encoding="utf-8"
+    )
+
+    summary = load_run_summary(tmp_path)
+
+    assert summary["run_id"] == "resummarized"
+
+
+def test_compare_runs_budget_mismatch_skips_efficiency_delta() -> None:
+    baseline = _with_efficiency(
+        _make_summary(
+            "20261201_b16",
+            "local-model",
+            coding_scores=[("coding_01", 1.0, True)],
+            reasoning_scores=[("rg_01", 1.0, True)],
+        ),
+        budget="inkling2_budget_b16",
+    )
+    candidate = _with_efficiency(
+        _make_summary(
+            "20261201_b32",
+            "local-model",
+            coding_scores=[("coding_01", 1.0, True)],
+            reasoning_scores=[("rg_01", 1.0, True)],
+        ),
+        budget="inkling2_budget_b32",
+    )
+
+    diff = compare_runs(baseline, candidate)
+    assert diff["token_efficiency_diff"]["status"] == "budget_mismatch"
+    assert "overall" not in diff["token_efficiency_diff"]
+
+    md = render_diff_markdown(diff)
+    assert "budget_mismatch" in md
+    assert "inkling2_budget_b16" in md
+    assert "inkling2_budget_b32" in md
