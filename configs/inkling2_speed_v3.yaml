@@ -1,0 +1,36 @@
+profile: inkling2_speed_v3
+description: Inkling-2-Mini V3.2 short load/speed matrix profile (temp=0.6, streaming TTFT, 8k cap)
+max_connections: 1
+temperature: 0.6
+seed: 42
+max_tokens: 8192
+timeout_seconds: 300
+regression_threshold: -0.03
+streaming: true
+
+suites:
+  coding:
+    enabled: true
+    limit: 4
+    dataset_path: datasets/coding_core.jsonl
+    sandbox_timeout_seconds: 30
+  reasoning:
+    enabled: true
+    per_task_limit: 1
+    tasks:
+      - knights_knaves
+      - propositional_logic
+      - shortest_path
+      - caesar_cipher
+  agent:
+    enabled: true
+    limit: 4
+    dataset_path: datasets/agent_scenarios.jsonl
+    max_turns: 8
+  writing:
+    enabled: true
+    zh_limit: 2
+    en_limit: 2
+    zh_dataset_path: datasets/writing_zh_core.jsonl
+    en_dataset_path: datasets/writing_en_core.jsonl
+    slop_lexicon_path: datasets/slop_lexicon.json

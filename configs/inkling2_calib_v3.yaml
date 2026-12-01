@@ -1,0 +1,40 @@
+profile: inkling2_calib_v3
+description: "Inkling-2-Mini V3.2 P1 calibration profile (25 tasks: quick-probe + 4x reasoning variants)"
+max_connections: 1
+temperature: 0.6
+seed: 42
+max_tokens: 16384
+timeout_seconds: 1200
+regression_threshold: -0.03
+streaming: true
+
+suites:
+  coding:
+    enabled: true
+    limit: 4
+    dataset_path: datasets/quick_probe_coding.jsonl
+    sandbox_timeout_seconds: 30
+    max_tokens: 16384
+  reasoning:
+    enabled: true
+    per_task_limit: 4
+    max_tokens: 16384
+    tasks:
+      - knights_knaves
+      - propositional_logic
+      - countdown
+      - caesar_cipher
+  agent:
+    enabled: true
+    limit: 2
+    dataset_path: datasets/quick_probe_agent.jsonl
+    max_turns: 10
+    max_tokens: 12288
+  writing:
+    enabled: true
+    zh_limit: 1
+    en_limit: 2
+    zh_dataset_path: datasets/quick_probe_writing_zh.jsonl
+    en_dataset_path: datasets/quick_probe_writing_en.jsonl
+    slop_lexicon_path: datasets/slop_lexicon.json
+    max_tokens: 16384

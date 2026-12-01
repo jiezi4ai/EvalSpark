@@ -1,0 +1,35 @@
+profile: inkling2_speed
+description: Short Inkling-2-Mini load/speed matrix profile for pp/tg and hardware telemetry
+max_connections: 1
+temperature: 0.0
+seed: 42
+max_tokens: 4096
+timeout_seconds: 240
+regression_threshold: -0.03
+
+suites:
+  coding:
+    enabled: true
+    limit: 4
+    dataset_path: datasets/coding_core.jsonl
+    sandbox_timeout_seconds: 30
+  reasoning:
+    enabled: true
+    per_task_limit: 1
+    tasks:
+      - knights_knaves
+      - propositional_logic
+      - shortest_path
+      - caesar_cipher
+  agent:
+    enabled: true
+    limit: 4
+    dataset_path: datasets/agent_scenarios.jsonl
+    max_turns: 8
+  writing:
+    enabled: true
+    zh_limit: 2
+    en_limit: 2
+    zh_dataset_path: datasets/writing_zh_core.jsonl
+    en_dataset_path: datasets/writing_en_core.jsonl
+    slop_lexicon_path: datasets/slop_lexicon.json

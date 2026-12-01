@@ -1,0 +1,42 @@
+profile: inkling2_budget_b32
+description: Budget calibration profile B32 (Coding 32k; Reasoning/Writing 16k; Agent 12k)
+max_connections: 1
+temperature: 0.0
+seed: 42
+max_tokens: 16384
+timeout_seconds: 900
+regression_threshold: -0.03
+
+suites:
+  coding:
+    enabled: true
+    limit: 20
+    dataset_path: datasets/coding_core.jsonl
+    sandbox_timeout_seconds: 30
+    max_tokens: 32768
+  reasoning:
+    enabled: true
+    per_task_limit: 4
+    max_tokens: 16384
+    tasks:
+      - knights_knaves
+      - propositional_logic
+      - zebra_puzzles
+      - shortest_path
+      - polynomial_equations
+      - countdown
+      - caesar_cipher
+  agent:
+    enabled: true
+    limit: 16
+    dataset_path: datasets/agent_scenarios.jsonl
+    max_turns: 10
+    max_tokens: 12288
+  writing:
+    enabled: true
+    zh_limit: 6
+    en_limit: 6
+    zh_dataset_path: datasets/writing_zh_core.jsonl
+    en_dataset_path: datasets/writing_en_core.jsonl
+    slop_lexicon_path: datasets/slop_lexicon.json
+    max_tokens: 16384
