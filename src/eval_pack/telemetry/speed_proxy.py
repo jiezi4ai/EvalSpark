@@ -111,6 +111,30 @@ def _distribution_stats(values: list[float]) -> dict[str, float]:
     }
 
 
+def _merge_interval_seconds(intervals: list[tuple[float, float]]) -> float:
+    """Return total duration covered by the union of `[start, end]` intervals."""
+    clean = sorted((s, e) for s, e in intervals if e > s)
+    if not clean:
+        return 0.0
+    total = 0.0
+    cur_s, cur_e = clean[0]
+    for s, e in clean[1:]:
+        if s <= cur_e:
+            cur_e = max(cur_e, e)
+        else:
+            total += cur_e - cur_s
+            cur_s, cur_e = s, e
+    total += cur_e - cur_s
+    return total
+
+
+def _record_end_timestamp(rec: RequestTimingRecord) -> float | None:
+    try:
+        return datetime.fromisoformat(rec.timestamp_utc).timestamp()
+    except ValueError:
+        return None
+
+
 def _aggregate_records(records: list[RequestTimingRecord]) -> dict[str, Any]:
     """Aggregate a list of request timing records into throughput and speculative stats."""
     total_prompt_n = sum(r.prompt_n for r in records)
@@ -151,6 +175,35 @@ def _aggregate_records(records: list[RequestTimingRecord]) -> dict[str, Any]:
         if total_wall_s > 0 and effective_generated_tokens > 0
         else 0.0
     )
+
+    wall_intervals: list[tuple[float, float]] = []
+    decode_intervals: list[tuple[float, float]] = []
+    for r in records:
+        end_ts = _record_end_timestamp(r)
+        if end_ts is None or r.wall_seconds <= 0.0:
+            continue
+        wall_intervals.append((end_ts - r.wall_seconds, end_ts))
+        if r.predicted_n > 0 or r.usage_completion_tokens > 0:
+            if r.predicted_ms > 0.0:
+                dec_s = min(r.wall_seconds, r.predicted_ms / 1000.0)
+            elif r.streamed and 0.0 < (r.ttft_ms / 1000.0) < r.wall_seconds:
+                dec_s = max(r.wall_seconds - (r.ttft_ms / 1000.0), 0.001)
+            else:
+                dec_s = r.wall_seconds
+            decode_intervals.append((end_ts - dec_s, end_ts))
+
+    concurrent_wall_s = _merge_interval_seconds(wall_intervals) or total_wall_s
+    concurrent_decode_s = _merge_interval_seconds(decode_intervals)
+    aggregate_e2e_tg = (
+        round(effective_generated_tokens / concurrent_wall_s, 2)
+        if concurrent_wall_s > 0 and effective_generated_tokens > 0
+        else 0.0
+    )
+    aggregate_tg = (
+        round(effective_generated_tokens / concurrent_decode_s, 2)
+        if concurrent_decode_s > 0 and effective_generated_tokens > 0
+        else weighted_tg
+    )
     spec_accept_rate = (
         round((total_draft_acc / total_draft_n) * 100.0, 2) if total_draft_n > 0 else None
     )
@@ -158,14 +211,19 @@ def _aggregate_records(records: list[RequestTimingRecord]) -> dict[str, Any]:
     return {
         "request_count": len(records),
         "wall_seconds": round(total_wall_s, 2),
+        "concurrent_wall_seconds": round(concurrent_wall_s, 2),
         "prompt_tokens": effective_prompt_tokens,
         "generated_tokens": effective_generated_tokens,
         "cache_hit_tokens": total_cache_n,
         "weighted_pp_tok_s": weighted_pp,
         "weighted_tg_tok_s": weighted_tg,
         "weighted_e2e_tg_tok_s": weighted_e2e_tg,
+        "aggregate_tg_tok_s": aggregate_tg,
+        "aggregate_e2e_tg_tok_s": aggregate_e2e_tg,
         "pp_tok_s": _distribution_stats([r.prompt_per_second for r in records]),
         "tg_tok_s": _distribution_stats([r.predicted_per_second for r in records]),
+        "ttft_ms": _distribution_stats([r.ttft_ms for r in records]),
+        "prompt_ms": _distribution_stats([r.prompt_ms for r in records]),
         "draft_n": total_draft_n,
         "draft_n_accepted": total_draft_acc,
         "spec_accept_rate_pct": spec_accept_rate,

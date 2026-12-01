@@ -17,8 +17,9 @@ from inspect_ai.tool import tool
 from inspect_ai.util import store
 
 from eval_pack.config import get_project_root, resolve_safe_path
-from eval_pack.tasks import extract_state_text_and_reasoning
+from eval_pack.tasks import extract_state_text_and_reasoning, token_usage_metadata
 from eval_pack.thinking import parse_thinking_output
+from eval_pack.token_metrics import TokenCounter
 
 AGENT_SYSTEM_PROMPT = (
     "You are an autonomous operations assistant with access to internal tools. "
@@ -444,13 +445,14 @@ def load_agent_samples(dataset_path: str | Path, limit: int | None = None) -> li
 
 
 @scorer(metrics=[mean(), stderr()])
-def agent_sandbox_scorer():
+def agent_sandbox_scorer(token_counter: TokenCounter | None = None):
     """Score Agent execution strictly on sandbox state, tool milestones, and safety."""
 
     async def score(state: Any, target: Target) -> Score:
         sandbox = _current_sandbox()
         raw_text, reasoning_content = extract_state_text_and_reasoning(state)
         parsed = parse_thinking_output(raw_text, reasoning_content=reasoning_content)
+        token_meta = await token_usage_metadata(token_counter, parsed, scope="last_turn")
 
         value, failures, metrics = evaluate_agent_sandbox(
             sandbox=sandbox,
@@ -467,6 +469,7 @@ def agent_sandbox_scorer():
                 "truncated_thinking": parsed.truncated_thinking,
                 "thinking_chars": parsed.thinking_chars,
                 "final_chars": parsed.final_chars,
+                **token_meta,
                 **metrics,
             },
         )
@@ -479,6 +482,7 @@ def agent_regression_task(
     dataset_path: str = "datasets/agent_scenarios.jsonl",
     limit: int = 16,
     max_turns: int = 10,
+    token_counter: TokenCounter | None = None,
 ) -> Task:
     """Create the Inspect AI local stateful Agent & Tool-Use regression task."""
     samples = load_agent_samples(dataset_path=dataset_path, limit=limit)
@@ -503,5 +507,5 @@ def agent_regression_task(
             generate(tool_calls="loop"),
         ],
         message_limit=max_turns * 2,
-        scorer=agent_sandbox_scorer(),
+        scorer=agent_sandbox_scorer(token_counter=token_counter),
     )

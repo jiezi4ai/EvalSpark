@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -15,8 +16,9 @@ from inspect_ai.scorer import Score, Target, mean, scorer, stderr
 from inspect_ai.solver import generate, system_message
 
 from eval_pack.config import get_project_root, resolve_safe_path
-from eval_pack.tasks import extract_state_text_and_reasoning
+from eval_pack.tasks import extract_state_text_and_reasoning, token_usage_metadata
 from eval_pack.thinking import parse_thinking_output
+from eval_pack.token_metrics import TokenCounter
 
 logger = logging.getLogger(__name__)
 
@@ -209,9 +211,16 @@ async def call_writing_judge(
     judge_base_url: str,
     judge_model: str,
     judge_api_key: str,
-    timeout_seconds: int = 60,
+    timeout_seconds: int = 120,
+    max_tokens: int = 3072,
+    max_attempts: int = 3,
 ) -> tuple[float, str] | None:
-    """Invoke a decoupled OpenAI-compatible Judge endpoint for rubric-based writing scoring."""
+    """Invoke a decoupled OpenAI-compatible Judge endpoint for rubric-based writing scoring.
+
+    Cloud judges occasionally return an empty completion or a truncated/non-JSON
+    response (especially thinking models). A few retries materially improve judge
+    coverage without changing the scoring rubric.
+    """
     rubric_lines = "\n".join(f"{idx}. {criterion}" for idx, criterion in enumerate(rubric, start=1))
     judge_prompt = (
         "You are an impartial writing evaluator. Score the candidate response strictly against "
@@ -227,26 +236,60 @@ async def call_writing_judge(
         headers["Authorization"] = f"Bearer {judge_api_key}"
 
     url = f"{judge_base_url.rstrip('/')}/chat/completions"
-    body = {
-        "model": judge_model,
-        "temperature": 0.0,
-        "max_tokens": 512,
-        "messages": [
-            {"role": "system", "content": "Output strict JSON only."},
-            {"role": "user", "content": judge_prompt},
-        ],
-    }
+    attempts = max(1, int(max_attempts))
+    last_reason = "unknown error"
 
-    try:
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-            resp = await client.post(url, headers=headers, json=body)
-            resp.raise_for_status()
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"]
-            return parse_judge_json(content)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Decoupled writing judge call failed; falling back to deterministic metrics: %s", exc)
-        return None
+    for attempt in range(1, attempts + 1):
+        body = {
+            "model": judge_model,
+            "temperature": 0.0,
+            # Thinking judges (e.g. Gemini reasoning models) may spend most of the
+            # completion budget on hidden reasoning before emitting the JSON verdict.
+            "max_tokens": max_tokens + (attempt - 1) * 1024,
+            "messages": [
+                {"role": "system", "content": "Output strict JSON only."},
+                {"role": "user", "content": judge_prompt},
+            ],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+                resp = await client.post(url, headers=headers, json=body)
+                resp.raise_for_status()
+                data = resp.json()
+                choice = (data.get("choices") or [{}])[0]
+                message = choice.get("message") or {}
+                content = message.get("content") or ""
+                if not content:
+                    # Some OpenAI-compatible thinking endpoints put the usable text
+                    # in a reasoning field or omit `content` when the budget is spent.
+                    content = message.get("reasoning_content") or message.get("reasoning") or ""
+                if not content:
+                    last_reason = (
+                        f"empty completion (finish_reason={choice.get('finish_reason')!r})"
+                    )
+                else:
+                    parsed = parse_judge_json(content)
+                    if parsed is not None:
+                        return parsed
+                    last_reason = "judge response did not contain valid scoring JSON"
+        except Exception as exc:  # noqa: BLE001 - optional cloud judge dependency
+            last_reason = str(exc)
+
+        if attempt < attempts:
+            logger.info(
+                "Writing judge attempt %d/%d failed (%s); retrying.",
+                attempt,
+                attempts,
+                last_reason,
+            )
+            await asyncio.sleep(min(2.0 * attempt, 5.0))
+
+    logger.warning(
+        "Writing judge failed after %d attempt(s) (%s); falling back to deterministic metrics.",
+        attempts,
+        last_reason,
+    )
+    return None
 
 
 def load_writing_samples(
@@ -297,6 +340,7 @@ def writing_hybrid_scorer(
     judge_base_url: str = "",
     judge_model: str = "",
     judge_api_key: str = "",
+    token_counter: TokenCounter | None = None,
 ):
     """Score writing with deterministic Slop/Constraints/Diversity + optional decoupled Judge."""
     lexicon = load_slop_lexicon(slop_lexicon_path)
@@ -305,6 +349,7 @@ def writing_hybrid_scorer(
     async def score(state: Any, target: Target) -> Score:
         raw_text, reasoning_content = extract_state_text_and_reasoning(state)
         parsed = parse_thinking_output(raw_text, reasoning_content=reasoning_content)
+        token_meta = await token_usage_metadata(token_counter, parsed, scope="single_turn")
         final_text = parsed.final_text
         language = state.metadata["language"]
         constraints = state.metadata.get("constraints", {})
@@ -372,6 +417,7 @@ def writing_hybrid_scorer(
                 "truncated_thinking": parsed.truncated_thinking,
                 "thinking_chars": parsed.thinking_chars,
                 "final_chars": parsed.final_chars,
+                **token_meta,
                 **constraint_details,
                 **slop_metrics,
             },
@@ -390,6 +436,7 @@ def writing_regression_task(
     judge_base_url: str = "",
     judge_model: str = "",
     judge_api_key: str = "",
+    token_counter: TokenCounter | None = None,
 ) -> Task:
     """Create the Inspect AI bilingual Writing regression task."""
     samples = load_writing_samples(
@@ -410,5 +457,6 @@ def writing_regression_task(
             judge_base_url=judge_base_url,
             judge_model=judge_model,
             judge_api_key=judge_api_key,
+            token_counter=token_counter,
         ),
     )

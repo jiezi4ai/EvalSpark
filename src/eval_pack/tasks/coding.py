@@ -14,8 +14,9 @@ from inspect_ai.solver import generate, system_message
 
 from eval_pack.config import get_project_root, resolve_safe_path
 from eval_pack.sandbox.docker_exec import DockerCodeExecutor
-from eval_pack.tasks import extract_state_text_and_reasoning
+from eval_pack.tasks import extract_state_text_and_reasoning, token_usage_metadata
 from eval_pack.thinking import extract_python_code
+from eval_pack.token_metrics import TokenCounter
 
 CODING_SYSTEM_PROMPT = (
     "You are an expert Python software engineer. "
@@ -67,6 +68,7 @@ def docker_pytest_scorer(
     sandbox_image: str = "eval-pack-coding-sandbox:latest",
     timeout_seconds: int = 20,
     allow_unsafe_local_exec: bool = False,
+    token_counter: TokenCounter | None = None,
 ):
     """Score generated Python code by running hidden pytest tests in an isolated Docker sandbox."""
     executor = DockerCodeExecutor(
@@ -78,6 +80,7 @@ def docker_pytest_scorer(
     async def score(state: Any, target: Target) -> Score:
         raw_text, reasoning_content = extract_state_text_and_reasoning(state)
         code, parsed = extract_python_code(raw_text, reasoning_content=reasoning_content)
+        token_meta = await token_usage_metadata(token_counter, parsed, scope="single_turn")
         test_code = state.metadata["tests"]
 
         result = await asyncio.to_thread(executor.run_pytest, code, test_code)
@@ -100,6 +103,7 @@ def docker_pytest_scorer(
                 "truncated_thinking": parsed.truncated_thinking,
                 "thinking_chars": parsed.thinking_chars,
                 "final_chars": parsed.final_chars,
+                **token_meta,
             },
         )
 
@@ -113,6 +117,7 @@ def coding_regression_task(
     sandbox_image: str = "eval-pack-coding-sandbox:latest",
     sandbox_timeout_seconds: int = 20,
     allow_unsafe_local_exec: bool = False,
+    token_counter: TokenCounter | None = None,
 ) -> Task:
     """Create the Inspect AI Coding regression task."""
     samples = load_coding_samples(dataset_path=dataset_path, limit=limit)
@@ -127,5 +132,6 @@ def coding_regression_task(
             sandbox_image=sandbox_image,
             timeout_seconds=sandbox_timeout_seconds,
             allow_unsafe_local_exec=allow_unsafe_local_exec,
+            token_counter=token_counter,
         ),
     )

@@ -193,6 +193,12 @@ def run(
         "--metrics-url",
         help="Optional explicit Prometheus /metrics URL for target model (auto-derived from TARGET_BASE_URL if omitted).",
     ),
+    context_length: int = typer.Option(
+        65536,
+        "--context-length",
+        min=1024,
+        help="Serving context window in tokens, registered with Inspect for context checks (match the llama-server -c value).",
+    ),
 ) -> None:
     """Execute the regression pack against target and/or benchmark models and archive artifacts."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -235,6 +241,7 @@ def run(
             only_suites=only_set,
             allow_unsafe_local_exec=allow_unsafe_local_exec,
             max_connections_override=max_connections,
+            context_length=context_length,
             track_speed=effective_track_speed,
             monitor_gpu=monitor_gpu,
             gpu_poll_interval=gpu_poll_interval,
@@ -257,6 +264,7 @@ def run(
             only_suites=only_set,
             allow_unsafe_local_exec=allow_unsafe_local_exec,
             max_connections_override=bench_conns,
+            context_length=context_length,
             track_speed=effective_track_speed,
             monitor_gpu=False,
             model_role="benchmark",
@@ -276,6 +284,7 @@ def run(
         only_suites=only_set,
         allow_unsafe_local_exec=allow_unsafe_local_exec,
         max_connections_override=max_connections,
+        context_length=context_length,
         track_speed=effective_track_speed,
         monitor_gpu=monitor_gpu,
         gpu_poll_interval=gpu_poll_interval,
@@ -295,6 +304,7 @@ def run(
         only_suites=only_set,
         allow_unsafe_local_exec=allow_unsafe_local_exec,
         max_connections_override=benchmark_max_connections,
+        context_length=context_length,
         track_speed=effective_track_speed,
         monitor_gpu=False,
         model_role="benchmark",

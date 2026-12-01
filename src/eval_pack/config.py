@@ -21,6 +21,7 @@ class CodingSuiteConfig(BaseModel):
     limit: int = Field(default=20, ge=1)
     dataset_path: str = "datasets/coding_core.jsonl"
     sandbox_timeout_seconds: int = Field(default=20, ge=2, le=300)
+    max_tokens: int | None = Field(default=None, ge=128, le=65536)
 
 
 class ReasoningSuiteConfig(BaseModel):
@@ -39,6 +40,7 @@ class ReasoningSuiteConfig(BaseModel):
             "caesar_cipher",
         ]
     )
+    max_tokens: int | None = Field(default=None, ge=128, le=65536)
 
 
 class AgentSuiteConfig(BaseModel):
@@ -48,6 +50,7 @@ class AgentSuiteConfig(BaseModel):
     limit: int = Field(default=16, ge=1)
     dataset_path: str = "datasets/agent_scenarios.jsonl"
     max_turns: int = Field(default=10, ge=1, le=30)
+    max_tokens: int | None = Field(default=None, ge=128, le=65536)
 
 
 class WritingSuiteConfig(BaseModel):
@@ -59,6 +62,7 @@ class WritingSuiteConfig(BaseModel):
     zh_dataset_path: str = "datasets/writing_zh_core.jsonl"
     en_dataset_path: str = "datasets/writing_en_core.jsonl"
     slop_lexicon_path: str = "datasets/slop_lexicon.json"
+    max_tokens: int | None = Field(default=None, ge=128, le=65536)
 
 
 class SuitesConfig(BaseModel):
@@ -77,9 +81,11 @@ class ProfileConfig(BaseModel):
     description: str = ""
     max_connections: int = Field(default=4, ge=1, le=64)
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    seed: int | None = Field(default=None, ge=0)
     max_tokens: int = Field(default=4096, ge=128, le=65536)
     timeout_seconds: int = Field(default=180, ge=10, le=1800)
     regression_threshold: float = Field(default=-0.03, le=0.0, ge=-1.0)
+    streaming: bool | None = None
     suites: SuitesConfig = Field(default_factory=SuitesConfig)
 
 
@@ -107,6 +113,10 @@ class EnvSettings(BaseSettings):
     judge_api_key: str = ""
     judge_model: str = ""
 
+    # Optional llama-server tokenizer endpoint (e.g. http://127.0.0.1:8080/tokenize).
+    # When empty, token metrics fall back to character-ratio estimates.
+    eval_tokenizer_url: str = ""
+
     # Custom anti-contamination seed for procedural Reasoning + Coding variants.
     # NOTE: NOT an API key / credential. The default below is a PUBLIC placeholder
     # for reproducibility, not a secret. Set your own random integer and keep it
@@ -115,7 +125,12 @@ class EnvSettings(BaseSettings):
     eval_private_seed: int = 20261127
     coding_sandbox_image: str = "eval-pack-coding-sandbox:latest"
 
-    @field_validator("target_base_url", "benchmark_base_url", "judge_base_url")
+    @field_validator(
+        "target_base_url",
+        "benchmark_base_url",
+        "judge_base_url",
+        "eval_tokenizer_url",
+    )
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
@@ -143,6 +158,11 @@ class EnvSettings(BaseSettings):
         """Return True when a benchmark reference LLM endpoint is configured."""
         return bool(self.benchmark_base_url and self.benchmark_model)
 
+    @property
+    def has_tokenizer(self) -> bool:
+        """Return True when a local llama-server tokenizer endpoint is configured."""
+        return bool(self.eval_tokenizer_url)
+
     def safe_fingerprint(self) -> dict[str, Any]:
         """Return non-sensitive metadata suitable for persisting in run manifests."""
         return {
@@ -152,6 +172,7 @@ class EnvSettings(BaseSettings):
             "benchmark_configured": self.has_benchmark,
             "judge_model": self.judge_model if self.has_judge else None,
             "judge_mode": "llm_judge_plus_deterministic" if self.has_judge else "deterministic_only",
+            "eval_tokenizer_url_configured": self.has_tokenizer,
             "eval_private_seed": self.eval_private_seed,
             "coding_sandbox_image": self.coding_sandbox_image,
         }

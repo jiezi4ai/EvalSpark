@@ -10,8 +10,9 @@ from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.scorer import Score, Target, mean, scorer, stderr
 from inspect_ai.solver import generate, system_message
 
-from eval_pack.tasks import extract_state_text_and_reasoning
+from eval_pack.tasks import extract_state_text_and_reasoning, token_usage_metadata
 from eval_pack.thinking import extract_final_answer
+from eval_pack.token_metrics import TokenCounter
 
 REASONING_SYSTEM_PROMPT = (
     "Solve the reasoning problem step by step. "
@@ -82,12 +83,13 @@ def score_reasoning_entry(
 
 
 @scorer(metrics=[mean(), stderr()])
-def reasoning_gym_scorer():
+def reasoning_gym_scorer(token_counter: TokenCounter | None = None):
     """Inspect AI scorer invoking reasoning-gym's algorithmic verifier."""
 
     async def score(state: Any, target: Target) -> Score:
         raw_text, reasoning_content = extract_state_text_and_reasoning(state)
         extracted, parsed = extract_final_answer(raw_text, reasoning_content=reasoning_content)
+        token_meta = await token_usage_metadata(token_counter, parsed, scope="single_turn")
         rg_task = state.metadata["rg_task"]
         rg_size = int(state.metadata["rg_size"])
         rg_seed = int(state.metadata["rg_seed"])
@@ -110,6 +112,7 @@ def reasoning_gym_scorer():
                 "truncated_thinking": parsed.truncated_thinking,
                 "thinking_chars": parsed.thinking_chars,
                 "final_chars": parsed.final_chars,
+                **token_meta,
             },
         )
 
@@ -121,6 +124,7 @@ def reasoning_regression_task(
     tasks: list[str] | None = None,
     per_task_limit: int = 4,
     private_seed: int = 20261127,
+    token_counter: TokenCounter | None = None,
 ) -> Task:
     """Create the Inspect AI procedural Reasoning regression task."""
     selected_tasks = tasks or [
@@ -144,5 +148,5 @@ def reasoning_regression_task(
             system_message(REASONING_SYSTEM_PROMPT),
             generate(),
         ],
-        scorer=reasoning_gym_scorer(),
+        scorer=reasoning_gym_scorer(token_counter=token_counter),
     )

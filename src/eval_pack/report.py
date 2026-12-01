@@ -8,8 +8,11 @@ from typing import Any
 
 
 def load_run_summary(run_dir: Path) -> dict[str, Any]:
-    """Load `summary.json` from a run directory."""
+    """Load a run summary, preferring a V2 offline ``summary.resummarized.json``."""
+    resummarized_path = run_dir / "summary.resummarized.json"
     summary_path = run_dir / "summary.json"
+    if resummarized_path.is_file():
+        return json.loads(resummarized_path.read_text(encoding="utf-8"))
     if not summary_path.is_file():
         raise FileNotFoundError(f"Run summary not found: {summary_path}")
     return json.loads(summary_path.read_text(encoding="utf-8"))
@@ -17,7 +20,7 @@ def load_run_summary(run_dir: Path) -> dict[str, Any]:
 
 def _fmt_num(value: Any, fmt: str = ".2f", suffix: str = "") -> str:
     if value is None:
-        return "-"
+        return "—"
     return f"{float(value):{fmt}}{suffix}"
 
 
@@ -173,6 +176,72 @@ def _render_hardware_telemetry_section(hw: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _fmt_source_distribution(distribution: Any) -> str:
+    """Render a ``token_count_source`` / ``token_split_scope`` distribution compactly."""
+    if not isinstance(distribution, dict) or not distribution:
+        return "-"
+    parts = [f"{key}:{value}" for key, value in distribution.items() if value]
+    return ", ".join(parts) if parts else "-"
+
+
+def _render_token_efficiency_section(summary: dict[str, Any]) -> list[str]:
+    """Render the V2 token / thinking efficiency table for a single run."""
+    overall = summary.get("token_efficiency")
+    suites = summary.get("suites") or {}
+    has_suite_efficiency = any(
+        isinstance(item, dict) and isinstance(item.get("token_efficiency"), dict)
+        for item in suites.values()
+    )
+    if not isinstance(overall, dict) and not has_suite_efficiency:
+        return []
+
+    lines: list[str] = [
+        "",
+        "## Token & Thinking Efficiency",
+        "",
+        "| Suite | Output Tokens | Thinking Tokens | Thinking Ratio | Thinking Share | "
+        "Tokens/Correct | Correct/1k | Truncated | Wasted% | Source |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
+    ]
+
+    def _row(label: str, eff: Any) -> None:
+        if not isinstance(eff, dict):
+            return
+        sample_count = int(eff.get("sample_count", 0) or 0)
+        truncated = int(eff.get("truncated_count", 0) or 0)
+        truncated_str = f"{truncated}/{sample_count}" if sample_count else f"{truncated}"
+        lines.append(
+            f"| {label} | {int(eff.get('total_output_tokens', 0) or 0):,} | "
+            f"{int(eff.get('total_thinking_tokens', 0) or 0):,} | "
+            f"{_fmt_num(eff.get('thinking_ratio'), '.2%')} | "
+            f"{_fmt_num(eff.get('thinking_share_of_output'), '.2%')} | "
+            f"{_fmt_num(eff.get('tokens_per_correct'), '.1f')} | "
+            f"{_fmt_num(eff.get('correct_per_1k_tokens'), '.4f')} | "
+            f"{truncated_str} | "
+            f"{_fmt_num(eff.get('wasted_token_ratio'), '.2%')} | "
+            f"{_fmt_source_distribution(eff.get('token_count_source'))} |"
+        )
+
+    for suite_name, stats in suites.items():
+        if isinstance(stats, dict):
+            _row(suite_name, stats.get("token_efficiency"))
+    if isinstance(overall, dict):
+        _row("**overall**", overall)
+
+    tokenizer = summary.get("tokenizer")
+    if isinstance(tokenizer, dict) and tokenizer.get("enabled") is not None:
+        lines.extend(
+            [
+                "",
+                "- **Tokenizer**: "
+                f"enabled={tokenizer.get('enabled')}, requests={tokenizer.get('requests', 0)}, "
+                f"failures={tokenizer.get('failures', 0)}, "
+                f"cache_hits={tokenizer.get('cache_hits', 0)}",
+            ]
+        )
+    return lines
+
+
 def render_single_run_markdown(summary: dict[str, Any]) -> str:
     """Render a concise Markdown scorecard for a single regression or benchmark run."""
     is_benchmark = summary.get("model_role") == "benchmark"
@@ -182,20 +251,26 @@ def render_single_run_markdown(summary: dict[str, Any]) -> str:
         f"# {title_prefix}: `{summary['run_id']}`",
         "",
         f"- **{model_label}**: `{summary.get('target_model', 'unknown')}`",
-        f"- **Profile**: `{summary.get('profile', 'unknown')}` | **Tag**: `{summary.get('tag', '')}`",
+        f"- **Profile**: `{summary.get('profile', 'unknown')}` | "
+        f"**Budget Profile**: `{summary.get('budget_profile', '-')}` | "
+        f"**Tag**: `{summary.get('tag', '')}`",
         f"- **Overall Score**: **{summary.get('overall_score', 0.0):.2%}**",
         f"- **Total Wall Time**: `{summary.get('total_elapsed_seconds', 0.0):.1f}s`",
         "",
-        "| Suite | Samples | Mean Score | Pass Rate | Elapsed (s) | Avg Latency (s) | Truncated Thinking |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Suite | Samples | Mean Score | Pass Rate | Elapsed (s) | Avg Latency (s) | "
+        "Truncated Thinking (legacy) | Truncated (strict) |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for suite_name, stats in summary.get("suites", {}).items():
         lines.append(
             f"| {suite_name} | {stats['sample_count']} | {stats['mean_score']:.2%} | "
             f"{stats['pass_rate']:.2%} | {stats['elapsed_seconds']:.1f} | "
             f"{stats['avg_seconds_per_sample']:.2f} | "
-            f"{stats['truncated_thinking_count']}/{stats['sample_count']} |"
+            f"{stats.get('truncated_thinking_count', 0)}/{stats['sample_count']} | "
+            f"{stats.get('truncated_count', 0)}/{stats['sample_count']} |"
         )
+
+    lines.extend(_render_token_efficiency_section(summary))
 
     inference_metrics = summary.get("inference_metrics")
     if isinstance(inference_metrics, dict):
@@ -328,6 +403,8 @@ def compare_runs(
         hardware_diff = _compute_hardware_diff(baseline, candidate)
         verdict = "REGRESSION_DETECTED" if has_regression else "PASS"
 
+    token_efficiency_diff = _compute_token_efficiency_diff(baseline, candidate)
+
     result: dict[str, Any] = {
         "comparison_mode": "benchmark" if is_benchmark else "regression",
         "baseline_run_id": baseline["run_id"],
@@ -349,6 +426,8 @@ def compare_runs(
         result["speed_diff"] = speed_diff
     if hardware_diff is not None:
         result["hardware_diff"] = hardware_diff
+    if token_efficiency_diff is not None:
+        result["token_efficiency_diff"] = token_efficiency_diff
     return result
 
 
@@ -508,6 +587,169 @@ def _compute_benchmark_speed_diff(
     }
 
 
+def _overall_token_efficiency(summary: dict[str, Any]) -> dict[str, Any]:
+    efficiency = summary.get("token_efficiency")
+    return efficiency if isinstance(efficiency, dict) else {}
+
+
+def _suite_token_efficiency(summary: dict[str, Any], suite_name: str) -> dict[str, Any]:
+    suite = (summary.get("suites") or {}).get(suite_name)
+    if not isinstance(suite, dict):
+        return {}
+    efficiency = suite.get("token_efficiency")
+    return efficiency if isinstance(efficiency, dict) else {}
+
+
+def _efficiency_pair(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    """Pair the comparable efficiency metrics for one suite or the overall scope."""
+    b_tokens_per_correct = baseline.get("tokens_per_correct")
+    c_tokens_per_correct = candidate.get("tokens_per_correct")
+    b_ratio = baseline.get("thinking_ratio")
+    c_ratio = candidate.get("thinking_ratio")
+    b_share = baseline.get("thinking_share_of_output")
+    c_share = candidate.get("thinking_share_of_output")
+    b_wasted = baseline.get("wasted_token_ratio")
+    c_wasted = candidate.get("wasted_token_ratio")
+    b_correct_per_1k = baseline.get("correct_per_1k_tokens")
+    c_correct_per_1k = candidate.get("correct_per_1k_tokens")
+    b_samples = int(baseline.get("sample_count", 0) or 0)
+    c_samples = int(candidate.get("sample_count", 0) or 0)
+    b_truncated = int(baseline.get("truncated_count", 0) or 0)
+    c_truncated = int(candidate.get("truncated_count", 0) or 0)
+
+    def _pp_delta(b: Any, c: Any) -> float | None:
+        if b is None or c is None:
+            return None
+        return round((float(c) - float(b)) * 100.0, 2)
+
+    return {
+        "baseline_tokens_per_correct": b_tokens_per_correct,
+        "candidate_tokens_per_correct": c_tokens_per_correct,
+        "tokens_per_correct_delta_pct": _pct_delta(
+            b_tokens_per_correct, c_tokens_per_correct
+        ),
+        "baseline_correct_per_1k_tokens": b_correct_per_1k,
+        "candidate_correct_per_1k_tokens": c_correct_per_1k,
+        "correct_per_1k_tokens_delta_pct": _pct_delta(
+            b_correct_per_1k, c_correct_per_1k
+        ),
+        "baseline_thinking_ratio": b_ratio,
+        "candidate_thinking_ratio": c_ratio,
+        "thinking_ratio_delta_pp": _pp_delta(b_ratio, c_ratio),
+        "baseline_thinking_share_of_output": b_share,
+        "candidate_thinking_share_of_output": c_share,
+        "thinking_share_delta_pp": _pp_delta(b_share, c_share),
+        "baseline_wasted_token_ratio": b_wasted,
+        "candidate_wasted_token_ratio": c_wasted,
+        "wasted_token_ratio_delta_pp": _pp_delta(b_wasted, c_wasted),
+        "baseline_truncated_rate": round(b_truncated / b_samples, 4) if b_samples else None,
+        "candidate_truncated_rate": round(c_truncated / c_samples, 4) if c_samples else None,
+        "truncated_rate_delta_pp": _pp_delta(
+            b_truncated / b_samples if b_samples else None,
+            c_truncated / c_samples if c_samples else None,
+        ),
+    }
+
+
+def _compute_token_efficiency_diff(
+    baseline: dict[str, Any],
+    candidate: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Compare token efficiency only when both runs share an explicit budget profile."""
+    b_profile = baseline.get("budget_profile")
+    c_profile = candidate.get("budget_profile")
+    has_efficiency = bool(
+        _overall_token_efficiency(baseline) or _overall_token_efficiency(candidate)
+    )
+    if not has_efficiency and not b_profile and not c_profile:
+        return None
+    matched = bool(b_profile) and b_profile == c_profile
+
+    result: dict[str, Any] = {
+        "status": "matched" if matched else "budget_mismatch",
+        "baseline_budget_profile": b_profile,
+        "candidate_budget_profile": c_profile,
+        "suites": {},
+    }
+    if not matched:
+        return result
+
+    b_overall = _overall_token_efficiency(baseline)
+    c_overall = _overall_token_efficiency(candidate)
+    if b_overall and c_overall:
+        result["overall"] = _efficiency_pair(b_overall, c_overall)
+
+    b_suite_names = set((baseline.get("suites") or {}).keys())
+    c_suite_names = set((candidate.get("suites") or {}).keys())
+    for suite_name in sorted(b_suite_names & c_suite_names):
+        b_eff = _suite_token_efficiency(baseline, suite_name)
+        c_eff = _suite_token_efficiency(candidate, suite_name)
+        if b_eff and c_eff:
+            result["suites"][suite_name] = _efficiency_pair(b_eff, c_eff)
+    return result
+
+
+def _render_token_efficiency_diff(diff: dict[str, Any]) -> list[str]:
+    """Render the budget-aware token efficiency comparison section."""
+    efficiency_diff = diff.get("token_efficiency_diff")
+    if not isinstance(efficiency_diff, dict):
+        return []
+
+    lines: list[str] = ["", "## Token & Thinking Efficiency Comparison", ""]
+    if efficiency_diff.get("status") != "matched":
+        lines.append(
+            "Budget profiles differ "
+            f"(`{efficiency_diff.get('baseline_budget_profile') or 'unknown'}` vs "
+            f"`{efficiency_diff.get('candidate_budget_profile') or 'unknown'}`); "
+            "per-correct token comparison skipped (`budget_mismatch`)."
+        )
+        return lines
+
+    lines.extend(
+        [
+            "| Scope | Tokens/Correct (B -> C, Δ%) | Correct/1k (B -> C, Δ%) | "
+            "Thinking Ratio (B -> C, Δpp) | Thinking Share (B -> C, Δpp) | "
+            "Wasted% (B -> C, Δpp) | Truncated (B -> C, Δpp) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
+
+    def _delta_pct(value: Any) -> str:
+        return f" ({value:+.1f}%)" if value is not None else ""
+
+    def _delta_pp(value: Any) -> str:
+        return f" ({value:+.2f} pp)" if value is not None else ""
+
+    def _row(scope: str, item: dict[str, Any]) -> None:
+        lines.append(
+            f"| {scope} | "
+            f"{_fmt_num(item.get('baseline_tokens_per_correct'), '.1f')} -> "
+            f"{_fmt_num(item.get('candidate_tokens_per_correct'), '.1f')}"
+            f"{_delta_pct(item.get('tokens_per_correct_delta_pct'))} | "
+            f"{_fmt_num(item.get('baseline_correct_per_1k_tokens'), '.4f')} -> "
+            f"{_fmt_num(item.get('candidate_correct_per_1k_tokens'), '.4f')}"
+            f"{_delta_pct(item.get('correct_per_1k_tokens_delta_pct'))} | "
+            f"{_fmt_num(item.get('baseline_thinking_ratio'), '.2%')} -> "
+            f"{_fmt_num(item.get('candidate_thinking_ratio'), '.2%')}"
+            f"{_delta_pp(item.get('thinking_ratio_delta_pp'))} | "
+            f"{_fmt_num(item.get('baseline_thinking_share_of_output'), '.2%')} -> "
+            f"{_fmt_num(item.get('candidate_thinking_share_of_output'), '.2%')}"
+            f"{_delta_pp(item.get('thinking_share_delta_pp'))} | "
+            f"{_fmt_num(item.get('baseline_wasted_token_ratio'), '.2%')} -> "
+            f"{_fmt_num(item.get('candidate_wasted_token_ratio'), '.2%')}"
+            f"{_delta_pp(item.get('wasted_token_ratio_delta_pp'))} | "
+            f"{_fmt_num(item.get('baseline_truncated_rate'), '.2%')} -> "
+            f"{_fmt_num(item.get('candidate_truncated_rate'), '.2%')}"
+            f"{_delta_pp(item.get('truncated_rate_delta_pp'))} |"
+        )
+
+    for suite_name, item in (efficiency_diff.get("suites") or {}).items():
+        _row(suite_name, item)
+    if isinstance(efficiency_diff.get("overall"), dict):
+        _row("**overall**", efficiency_diff["overall"])
+    return lines
+
+
 def _compute_hardware_diff(baseline: dict[str, Any], candidate: dict[str, Any]) -> list[dict[str, Any]] | None:
     b_gpus = (baseline.get("hardware_telemetry") or {}).get("gpus") or []
     c_gpus = (candidate.get("hardware_telemetry") or {}).get("gpus") or []
@@ -591,6 +833,8 @@ def _render_benchmark_diff_markdown(diff: dict[str, Any]) -> str:
                 f"{item['delta']:+.2%} | {item['baseline_latency']:.2f} | {item['candidate_latency']:.2f} | "
                 f"**{item['status']}** |"
             )
+
+    lines.extend(_render_token_efficiency_diff(diff))
 
     speed_diff = diff.get("speed_diff")
     if isinstance(speed_diff, dict):
@@ -682,6 +926,8 @@ def render_diff_markdown(diff: dict[str, Any]) -> str:
                 f"| {suite_name} | {item['baseline_score']:.2%} | {item['candidate_score']:.2%} | "
                 f"{item['delta']:+.2%} | {item['latency_delta']:+.2f} | **{item['status']}** |"
             )
+
+    lines.extend(_render_token_efficiency_diff(diff))
 
     lines.append("")
     lines.append(f"## Regressed Samples (`PASS -> FAIL`: {len(diff['sample_regressions'])})")
