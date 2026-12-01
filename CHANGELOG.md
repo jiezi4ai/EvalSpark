@@ -16,9 +16,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hermetic tests: `tests/conftest.py` disables `.env`, clears sensitive env vars, isolates CWD,
   disables CLI `load_env_settings`; `EnvSettings(_env_file=None)`.
 - `eval_private_seed` accepts empty `EVAL_PRIVATE_SEED=` and falls back to the built-in default.
+- `run --context-length` registers the served context window with Inspect and prevents unknown local
+  model names from being treated as frontier OpenAI models (which previously dropped `temperature`
+  and rewrote `max_tokens`).
+- Optional `seed` field in YAML profiles, forwarded to `GenerateConfig` for reproducible runs.
+- Per-suite `max_tokens` budgets (global value remains a fallback), optional `EVAL_TOKENIZER_URL`
+  exact token counting, strict `max_tokens`/`model_length` truncation flags, and per-suite/overall
+  `token_efficiency` metrics in `summary.json`.
+- Report layer: single-run "Token & Thinking Efficiency" table, strict vs legacy truncation columns,
+  and budget-aware efficiency deltas in diffs (`budget_mismatch` when profiles differ).
+- `eval/inkling2/resummarize.py` to recompute V2 summary fields from existing `.eval` logs into
+  `summary.resummarized.json` without overwriting the original summary.
+- Inkling-2 V2 and budget calibration profiles: `inkling2_eval_v2`, `inkling2_budget_b16`,
+  `inkling2_budget_b24`, `inkling2_budget_b32`.
 
 ### Changed
 
+- Writing judge default completion budget raised from 512 to 3072 tokens and made tolerant of
+  thinking judges that return `reasoning_content` or no `content`; empty judge output now degrades to
+  deterministic metrics with a warning instead of raising `KeyError`. Transient empty or non-JSON
+  judge responses are retried up to 3 times with a slightly larger completion budget.
 - Wording: `EVAL_PRIVATE_SEED` / `eval_private_seed` / `private_seed` is a **custom anti-contamination
   seed, not a credential**; built-in default `20261127` is public; `eval-pack doctor` row renamed
   "Private Seed" → "Custom Seed". No change to determinism or what is persisted locally.
